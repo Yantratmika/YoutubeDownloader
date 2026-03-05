@@ -4,13 +4,11 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
-	"regexp"
+	"os/exec"
 	"strings"
-
-	"github.com/kkdai/youtube/v2"
+	"time"
 )
 
 // VideoEntry represents a video to download with optional custom filename
@@ -265,6 +263,8 @@ func downloadFromFile() {
 	failCount := 0
 
 	// Download each video
+	delayBetweenDownloads := 60 * time.Second
+
 	for i, entry := range videoEntries {
 		url := fmt.Sprintf("https://www.youtube.com/watch?v=%s", entry.VideoID)
 		fmt.Printf("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
@@ -278,6 +278,13 @@ func downloadFromFile() {
 			failCount++
 		}
 		fmt.Println()
+
+		// Add delay between downloads to avoid rate limiting (skip delay after last video)
+		if i < totalVideos-1 {
+			fmt.Printf("⏳ Waiting %v before next download to avoid rate limiting...\n", delayBetweenDownloads)
+			fmt.Println()
+			time.Sleep(delayBetweenDownloads)
+		}
 	}
 
 	// Summary
@@ -290,113 +297,48 @@ func downloadFromFile() {
 	fmt.Println("============================================")
 }
 
-// sanitizeFilename removes or replaces characters that are invalid in filenames
-func sanitizeFilename(name string) string {
-	// Replace invalid characters with underscore
-	invalidChars := regexp.MustCompile(`[<>:"/\\|?*]`)
-	sanitized := invalidChars.ReplaceAllString(name, "_")
-
-	// Replace multiple spaces with single space
-	sanitized = regexp.MustCompile(`\s+`).ReplaceAllString(sanitized, " ")
-
-	// Trim spaces from beginning and end
-	sanitized = strings.TrimSpace(sanitized)
-
-	// Limit filename length (keeping room for extension)
-	maxLength := 200
-	if len(sanitized) > maxLength {
-		sanitized = sanitized[:maxLength]
-	}
-
-	// Remove trailing dots and spaces (Windows doesn't like them)
-	sanitized = strings.TrimRight(sanitized, ". ")
-
-	return sanitized
-}
-
-// downloadYouTubeVideo downloads a video from the given YouTube URL
+// downloadYouTubeVideo downloads a video from the given YouTube URL using yt-dlp
 func downloadYouTubeVideo(url string, customFilename string, current, total int) bool {
 	fmt.Printf("🔗 URL: %s\n", url)
 	fmt.Println()
 
-	fmt.Println("⏳ Initializing YouTube client...")
-	client := youtube.Client{}
-
-	// Get video info
-	fmt.Println("📡 Fetching video information...")
-	video, err := client.GetVideo(url)
-	if err != nil {
-		fmt.Printf("❌ Error getting video info: %v\n", err)
-		return false
+	// Build yt-dlp command arguments
+	args := []string{
+		"--no-playlist",                                                  // Download only the video, not playlist
+		"-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best", // Best quality MP4
+		"--merge-output-format", "mp4",
 	}
 
-	fmt.Println()
-	fmt.Println("ℹ️  Video Information:")
-	fmt.Printf("   📺 Title: %s\n", video.Title)
-	fmt.Printf("   👤 Author: %s\n", video.Author)
-	fmt.Printf("   ⏱️  Duration: %v\n", video.Duration)
-	fmt.Println()
-
-	// Determine filename
-	var filename string
+	// Add output filename
 	if customFilename != "" {
-		filename = customFilename
-		fmt.Printf("📝 Using custom filename: %s\n", filename)
+		fmt.Printf("📝 Using custom filename: %s\n", customFilename)
+		args = append(args, "-o", customFilename)
 	} else {
-		sanitizedTitle := sanitizeFilename(video.Title)
-		filename = fmt.Sprintf("%s.mp4", sanitizedTitle)
-		fmt.Printf("📝 Using video title as filename: %s\n", filename)
+		// Use video title as filename, sanitized by yt-dlp
+		fmt.Println("📝 Using video title as filename")
+		args = append(args, "-o", "%(title)s.%(ext)s")
 	}
+
+	args = append(args, url)
+
 	fmt.Println()
-
-	// Get the best quality format
-	fmt.Println("🔍 Searching for best quality format with audio...")
-	formats := video.Formats.WithAudioChannels()
-	if len(formats) == 0 {
-		fmt.Println("❌ No formats with audio available")
-		return false
-	}
-	fmt.Printf("✅ Found %d format(s) with audio\n", len(formats))
-	fmt.Printf("📊 Selected format: %s\n", formats[0].QualityLabel)
-	fmt.Println()
-
-	// Get the stream
-	fmt.Println("🌐 Establishing connection to download stream...")
-	stream, _, err := client.GetStream(video, &formats[0])
-	if err != nil {
-		fmt.Printf("❌ Error getting stream: %v\n", err)
-		return false
-	}
-	defer stream.Close()
-	fmt.Println("✅ Connection established")
-	fmt.Println()
-
-	// Create output file
-	fmt.Printf("📁 Creating file: %s\n", filename)
-	file, err := os.Create(filename)
-	if err != nil {
-		fmt.Printf("❌ Error creating file: %v\n", err)
-		return false
-	}
-	defer file.Close()
-
-	// Download the video
-	fmt.Println("⬇️  Downloading video...")
+	fmt.Println("⬇️  Downloading video with yt-dlp...")
 	fmt.Println("   (This may take a while depending on video size and internet speed)")
-	bytesWritten, err := io.Copy(file, stream)
+	fmt.Println()
+
+	// Execute yt-dlp
+	cmd := exec.Command("yt-dlp", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	err := cmd.Run()
 	if err != nil {
-		fmt.Printf("❌ Error downloading video: %v\n", err)
+		fmt.Printf("\n❌ Error downloading video: %v\n", err)
 		return false
 	}
-
-	// Convert bytes to MB
-	sizeMB := float64(bytesWritten) / (1024 * 1024)
 
 	fmt.Println()
 	fmt.Println("✅ Download completed successfully!")
-	fmt.Printf("💾 File size: %.2f MB\n", sizeMB)
-	fmt.Printf("📂 Saved as: %s\n", filename)
 
 	return true
 }
-
