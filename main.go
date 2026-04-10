@@ -314,9 +314,10 @@ func downloadYouTubeVideo(url string, customFilename string, current, total int)
 		fmt.Printf("📝 Using custom filename: %s\n", customFilename)
 		args = append(args, "-o", customFilename)
 	} else {
-		// Use video title as filename, sanitized by yt-dlp
-		fmt.Println("📝 Using video title as filename")
-		args = append(args, "-o", "%(title)s.%(ext)s")
+		// Use video index + title as filename to avoid overwrites
+		fmt.Printf("📝 Using indexed filename: [%d] Video Title\n", current)
+		outputTemplate := fmt.Sprintf("[%d] %%(title)s.%%(ext)s", current)
+		args = append(args, "-o", outputTemplate)
 	}
 
 	args = append(args, url)
